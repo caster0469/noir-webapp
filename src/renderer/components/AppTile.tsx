@@ -43,7 +43,7 @@ export function AppTile({
   }, [app.icon, app.iconMode])
 
   const iconMode = app.iconMode ?? 'favicon'
-  const isMonochrome = app.monochromeIcon ?? defaultMonochrome
+  const isMonochrome = defaultMonochrome ? (app.monochromeIcon ?? true) : false
   const showFavicon = iconMode === 'favicon' && Boolean(app.icon) && !faviconFailed
 
   const handleTileClick = (): void => {

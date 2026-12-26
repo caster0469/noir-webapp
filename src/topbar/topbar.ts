@@ -1,4 +1,4 @@
-import type { TopbarApi, TopbarState } from '@shared/types'
+import type { AppTheme, TopbarApi, TopbarState } from '@shared/types'
 
 declare global {
   interface Window {
@@ -9,6 +9,10 @@ declare global {
 const TOAST_DURATION_MS = 1500
 
 let toastTimer: number | null = null
+
+function applyTheme(theme: AppTheme): void {
+  document.documentElement.dataset.theme = theme === 'noir-light' ? 'light' : 'dark'
+}
 
 function getRequiredElement<T extends HTMLElement>(id: string): T | null {
   return document.getElementById(id) as T | null
@@ -127,10 +131,14 @@ async function init(): Promise<void> {
   const unsubscribeState = api.onStateChange((state) => {
     applyState(state, controls)
   })
+  const unsubscribeSettings = api.onSettingsChanged((settings) => {
+    applyTheme(settings.theme)
+  })
 
   window.addEventListener('beforeunload', () => {
     unsubscribeCopied()
     unsubscribeState()
+    unsubscribeSettings()
     if (toastTimer !== null) {
       window.clearTimeout(toastTimer)
       toastTimer = null
@@ -140,6 +148,7 @@ async function init(): Promise<void> {
   try {
     const meta = await api.getMeta()
     if (meta) {
+      applyTheme(meta.theme)
       if (titleEl) {
         titleEl.textContent = meta.name
         titleEl.title = meta.name

@@ -1,18 +1,29 @@
 import { randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, join, resolve, sep } from 'node:path'
-import { app, ipcMain, session } from 'electron'
+import { app, dialog, ipcMain, session } from 'electron'
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import type {
   AppIconMode,
+  AppSettings,
+  ConfigExportResult,
+  ConfigImportResult,
   DeleteAppOptions,
   ExternalLinkMode,
   UpsertWebAppInput,
   WebAppRecord
 } from '../shared/types'
 import { removeShortcut, syncShortcut } from './shortcutManager'
-import { readApps, readSettings, writeApps } from './store'
 import {
+  getThemeBackgroundColor,
+  normalizeSettings,
+  readApps,
+  readSettings,
+  writeApps,
+  writeSettings
+} from './store'
+import {
+  broadcastSettingsChanged,
   closeApp,
   copyCurrentUrl,
   getManagedAppByTopbarSender,
@@ -257,6 +268,107 @@ async function deleteAppRecord(id: string, options: DeleteAppOptions): Promise<W
   return nextApps
 }
 
+function notifySettingsChanged(
+  settings: AppSettings,
+  getLauncherWindow: () => BrowserWindow | null
+): void {
+  const launcher = getLauncherWindow()
+  if (launcher && !launcher.isDestroyed() && !launcher.webContents.isDestroyed()) {
+    launcher.setBackgroundColor(getThemeBackgroundColor(settings.theme))
+    launcher.webContents.send('settings:changed', settings)
+  }
+  broadcastSettingsChanged(settings)
+}
+
+function normalizeImportedApp(raw: unknown): WebAppRecord | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null
+  }
+  const item = raw as Record<string, unknown>
+  if (
+    typeof item['id'] !== 'string' ||
+    item['id'].trim().length === 0 ||
+    typeof item['name'] !== 'string' ||
+    item['name'].trim().length === 0 ||
+    typeof item['url'] !== 'string'
+  ) {
+    return null
+  }
+
+  let normalizedUrl: string
+  try {
+    normalizedUrl = normalizeHttpUrl(item['url'])
+  } catch {
+    return null
+  }
+
+  const rawWindow =
+    item['window'] && typeof item['window'] === 'object' && !Array.isArray(item['window'])
+      ? (item['window'] as Record<string, unknown>)
+      : {}
+
+  const rawWidth = rawWindow['width']
+  const rawHeight = rawWindow['height']
+  const width =
+    typeof rawWidth === 'number' && Number.isFinite(rawWidth) && rawWidth > 0
+      ? Math.max(MIN_WINDOW_WIDTH, Math.round(rawWidth))
+      : DEFAULT_APP_WIDTH
+  const height =
+    typeof rawHeight === 'number' && Number.isFinite(rawHeight) && rawHeight > 0
+      ? Math.max(MIN_WINDOW_HEIGHT, Math.round(rawHeight))
+      : DEFAULT_APP_HEIGHT
+
+  const windowConfig = {
+    width,
+    height,
+    ...(typeof rawWindow['x'] === 'number' && Number.isFinite(rawWindow['x'])
+      ? { x: Math.round(rawWindow['x']) }
+      : {}),
+    ...(typeof rawWindow['y'] === 'number' && Number.isFinite(rawWindow['y'])
+      ? { y: Math.round(rawWindow['y']) }
+      : {}),
+    ...(typeof rawWindow['maximized'] === 'boolean' ? { maximized: rawWindow['maximized'] } : {}),
+    ...(typeof rawWindow['alwaysOnTop'] === 'boolean'
+      ? { alwaysOnTop: rawWindow['alwaysOnTop'] }
+      : {})
+  }
+
+  const rawIconMode = item['iconMode']
+  const iconMode: AppIconMode | undefined =
+    typeof rawIconMode === 'string' && VALID_ICON_MODES.has(rawIconMode as AppIconMode)
+      ? (rawIconMode as AppIconMode)
+      : undefined
+
+  const rawExternalLinkMode = item['externalLinkMode']
+  const externalLinkMode: ExternalLinkMode =
+    typeof rawExternalLinkMode === 'string' &&
+    VALID_EXTERNAL_LINK_MODES.has(rawExternalLinkMode as ExternalLinkMode)
+      ? (rawExternalLinkMode as ExternalLinkMode)
+      : 'default-browser'
+
+  return {
+    id: item['id'].trim(),
+    name: item['name'].trim(),
+    url: normalizedUrl,
+    allowedHosts: normalizeAllowedHosts(item['allowedHosts'], []),
+    category: typeof item['category'] === 'string' ? item['category'].trim() : '',
+    icon: normalizeIconUrl(item['icon']),
+    ...(iconMode !== undefined ? { iconMode } : {}),
+    ...(typeof item['monochromeIcon'] === 'boolean'
+      ? { monochromeIcon: item['monochromeIcon'] }
+      : {}),
+    window: windowConfig,
+    isolateSession: Boolean(item['isolateSession']),
+    osShortcut: Boolean(item['osShortcut']),
+    externalLinkMode,
+    createdAt:
+      typeof item['createdAt'] === 'string' && item['createdAt'].trim().length > 0
+        ? item['createdAt']
+        : new Date().toISOString(),
+    lastOpenedAt: typeof item['lastOpenedAt'] === 'string' ? item['lastOpenedAt'] : null
+  }
+}
+
 export function registerIpcHandlers(getLauncherWindow: () => BrowserWindow | null): void {
   setRunningChangedListener((runningIds) => {
     const launcher = getLauncherWindow()
@@ -272,6 +384,99 @@ export function registerIpcHandlers(getLauncherWindow: () => BrowserWindow | nul
   ipcMain.handle('store:get-settings', (event) => {
     requireLauncherSender(event, getLauncherWindow)
     return readSettings()
+  })
+  ipcMain.handle('settings:get', (event) => {
+    requireLauncherSender(event, getLauncherWindow)
+    return readSettings()
+  })
+  ipcMain.handle('settings:update', (event, patch: unknown) => {
+    requireLauncherSender(event, getLauncherWindow)
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new Error('不正な設定データです')
+    }
+    const nextSettings = normalizeSettings(patch, readSettings())
+    writeSettings(nextSettings)
+    notifySettingsChanged(nextSettings, getLauncherWindow)
+    return nextSettings
+  })
+  ipcMain.handle('config:export', async (event): Promise<ConfigExportResult> => {
+    const launcher = requireLauncherSender(event, getLauncherWindow)
+    const result = await dialog.showSaveDialog(launcher, {
+      title: '設定とアプリ一覧をエクスポート',
+      defaultPath: 'noir-webapp-backup.json',
+      filters: [{ name: 'JSON', extensions: ['json'] }]
+    })
+
+    if (result.canceled || !result.filePath) {
+      return { canceled: true }
+    }
+
+    const payload = {
+      version: 1,
+      apps: readApps(),
+      settings: readSettings()
+    }
+    await writeFile(result.filePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf-8')
+    return { canceled: false, filePath: result.filePath }
+  })
+  ipcMain.handle('config:import', async (event): Promise<ConfigImportResult> => {
+    const launcher = requireLauncherSender(event, getLauncherWindow)
+    const result = await dialog.showOpenDialog(launcher, {
+      title: '設定とアプリ一覧をインポート',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON', extensions: ['json'] }]
+    })
+
+    if (result.canceled || result.filePaths.length === 0) {
+      return { canceled: true }
+    }
+
+    const filePath = result.filePaths[0]
+    let parsed: unknown
+    try {
+      const raw = await readFile(filePath, 'utf-8')
+      parsed = JSON.parse(raw)
+    } catch {
+      return { canceled: false, error: 'JSONファイルの読み込みまたは解析に失敗しました。' }
+    }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { canceled: false, error: 'バックアップJSONの形式が不正です。' }
+    }
+
+    const data = parsed as Record<string, unknown>
+    if (!Array.isArray(data['apps'])) {
+      return { canceled: false, error: 'apps が配列ではありません。' }
+    }
+    if (!data['settings'] || typeof data['settings'] !== 'object' || Array.isArray(data['settings'])) {
+      return { canceled: false, error: 'settings がオブジェクトではありません。' }
+    }
+
+    const nextApps: WebAppRecord[] = []
+    for (const rawApp of data['apps']) {
+      const normalized = normalizeImportedApp(rawApp)
+      if (!normalized) {
+        return { canceled: false, error: 'apps 内に不正なアプリデータが含まれています。' }
+      }
+      nextApps.push(normalized)
+    }
+
+    const nextSettings = normalizeSettings(data['settings'], readSettings())
+    writeApps(nextApps)
+    writeSettings(nextSettings)
+
+    for (const appRecord of nextApps) {
+      syncRunningAppRecord(appRecord)
+    }
+
+    await Promise.allSettled(
+      nextApps
+        .filter((appRecord) => appRecord.osShortcut === true)
+        .map((appRecord) => syncShortcut(appRecord))
+    )
+
+    notifySettingsChanged(nextSettings, getLauncherWindow)
+    return { canceled: false, apps: nextApps, settings: nextSettings }
   })
   ipcMain.handle('store:get-apps', (event) => {
     requireLauncherSender(event, getLauncherWindow)
