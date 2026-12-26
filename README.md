@@ -75,3 +75,9 @@ pnpm package:win
 ```
 
 生成物は `dist/` に出力されます。
+
+## リリース手順（GitHub GUI）
+
+1. GitHub リポジトリの **Actions** タブを開く
+2. 左メニューから **Release** ワークフローを選択する
+3. **Run workflow** をクリックし、`version`（例: `v0.1.0`）を入力して実行する

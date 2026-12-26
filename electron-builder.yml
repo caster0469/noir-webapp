@@ -4,19 +4,26 @@ asar: true
 electronLanguages:
   - ja
   - en-US
+electronDownload:
+  mirror: https://github.com/castlabs/electron-releases/releases/download/
+  version: 45.5.0+wvcus
 directories:
   output: dist
 files:
   - out/**/*
   - package.json
-linux:
-  category: Network
-  target:
-    - AppImage
-    - deb
 win:
   target:
     - nsis
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+mac:
+  target:
+    - dmg
+  identity: null
+linux:
+  category: Network
+  target:
+    - deb
+    - AppImage
