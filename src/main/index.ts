@@ -1,6 +1,7 @@
 import { join } from 'node:path'
-import { BrowserWindow, app, components, ipcMain } from 'electron'
-import { initStore, readApps, readSettings } from './store'
+import { BrowserWindow, app, components } from 'electron'
+import { registerIpcHandlers } from './ipc'
+import { initStore, readSettings } from './store'
 
 let launcherWindow: BrowserWindow | null = null
 
@@ -20,9 +21,7 @@ if (!hasSingleInstanceLock) {
   app.whenReady().then(() => {
     const { settings } = initStore()
 
-    ipcMain.handle('app:get-version', () => app.getVersion())
-    ipcMain.handle('store:get-settings', () => readSettings())
-    ipcMain.handle('store:get-apps', () => readApps())
+    registerIpcHandlers(() => launcherWindow)
 
     // Initialize Widevine CDM in the background so launcher startup is never blocked.
     void components

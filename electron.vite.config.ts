@@ -16,7 +16,8 @@ export default defineConfig({
     build: {
       rolldownOptions: {
         input: {
-          index: resolve(__dirname, 'src/preload/index.ts')
+          index: resolve(__dirname, 'src/preload/index.ts'),
+          topbar: resolve(__dirname, 'src/preload/topbar.ts')
         }
       }
     }
