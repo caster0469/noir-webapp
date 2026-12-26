@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { app, ipcMain } from 'electron'
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
-import { readApps, readSettings } from './store'
+import type { AppIconMode, ExternalLinkMode, UpsertWebAppInput, WebAppRecord } from '../shared/types'
+import { readApps, readSettings, writeApps } from './store'
 import {
   closeApp,
   copyCurrentUrl,
@@ -13,19 +15,34 @@ import {
   navForward,
   openCurrentInExternal,
   reloadApp,
+  setRunningChangedListener,
+  syncRunningAppRecord,
   toggleMaximizeApp,
   togglePin
 } from './windowManager'
 import type { ManagedAppWindow } from './windowManager'
 
+const MIN_WINDOW_WIDTH = 320
+const MIN_WINDOW_HEIGHT = 240
+const DEFAULT_APP_WIDTH = 1200
+const DEFAULT_APP_HEIGHT = 800
+const VALID_ICON_MODES = new Set<AppIconMode>(['favicon', 'initial'])
+const VALID_EXTERNAL_LINK_MODES = new Set<ExternalLinkMode>([
+  'default-browser',
+  'external',
+  'in-app',
+  'ask'
+])
+
 function requireLauncherSender(
   event: IpcMainInvokeEvent,
   getLauncherWindow: () => BrowserWindow | null
-): void {
+): BrowserWindow {
   const launcher = getLauncherWindow()
   if (!launcher || launcher.isDestroyed() || event.sender.id !== launcher.webContents.id) {
     throw new Error('Unauthorized launcher IPC sender')
   }
+  return launcher
 }
 
 function requireTopbarEntry(event: IpcMainInvokeEvent): ManagedAppWindow {
@@ -36,7 +53,164 @@ function requireTopbarEntry(event: IpcMainInvokeEvent): ManagedAppWindow {
   return entry
 }
 
+function normalizeHttpUrl(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    throw new Error('URLを入力してください')
+  }
+  const withScheme = /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`
+
+  let parsed: URL
+  try {
+    parsed = new URL(withScheme)
+  } catch {
+    throw new Error('有効なURLを入力してください')
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('http:// または https:// のURLのみ登録できます')
+  }
+
+  return parsed.toString()
+}
+
+function normalizeIconUrl(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null
+    }
+    return parsed.toString()
+  } catch {
+    return null
+  }
+}
+
+function normalizeAllowedHosts(raw: unknown, fallback: string[]): string[] {
+  if (raw === undefined) return fallback
+  if (!Array.isArray(raw)) return fallback
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(trimmed)
+  }
+  return result
+}
+
+function upsertAppRecord(rawInput: unknown): WebAppRecord {
+  if (!rawInput || typeof rawInput !== 'object') {
+    throw new Error('不正なアプリデータです')
+  }
+
+  const input = rawInput as Partial<UpsertWebAppInput>
+  if (typeof input.url !== 'string') {
+    throw new Error('URLを入力してください')
+  }
+  if (typeof input.name !== 'string' || input.name.trim().length === 0) {
+    throw new Error('アプリ名を入力してください')
+  }
+
+  const normalizedUrl = normalizeHttpUrl(input.url)
+  const normalizedName = input.name.trim()
+  const apps = readApps()
+  const requestedId = typeof input.id === 'string' && input.id.trim().length > 0 ? input.id.trim() : null
+  const existingIndex = requestedId ? apps.findIndex((item) => item.id === requestedId) : -1
+  const existing = existingIndex >= 0 ? apps[existingIndex] : undefined
+
+  const rawWidth = input.window?.width
+  const rawHeight = input.window?.height
+  const width =
+    typeof rawWidth === 'number' && Number.isFinite(rawWidth) && rawWidth > 0
+      ? Math.max(MIN_WINDOW_WIDTH, Math.round(rawWidth))
+      : existing?.window.width ?? DEFAULT_APP_WIDTH
+  const height =
+    typeof rawHeight === 'number' && Number.isFinite(rawHeight) && rawHeight > 0
+      ? Math.max(MIN_WINDOW_HEIGHT, Math.round(rawHeight))
+      : existing?.window.height ?? DEFAULT_APP_HEIGHT
+
+  const windowConfig = {
+    ...(existing?.window.x !== undefined ? { x: existing.window.x } : {}),
+    ...(existing?.window.y !== undefined ? { y: existing.window.y } : {}),
+    ...(existing?.window.alwaysOnTop !== undefined
+      ? { alwaysOnTop: existing.window.alwaysOnTop }
+      : {}),
+    width,
+    height,
+    maximized:
+      typeof input.window?.maximized === 'boolean'
+        ? input.window.maximized
+        : Boolean(existing?.window.maximized)
+  }
+
+  const iconMode: AppIconMode =
+    typeof input.iconMode === 'string' && VALID_ICON_MODES.has(input.iconMode)
+      ? input.iconMode
+      : existing?.iconMode ?? 'favicon'
+
+  const monochromeIcon =
+    typeof input.monochromeIcon === 'boolean'
+      ? input.monochromeIcon
+      : existing?.monochromeIcon ?? true
+
+  const icon = input.icon !== undefined ? normalizeIconUrl(input.icon) : existing?.icon ?? null
+
+  const externalLinkMode: ExternalLinkMode =
+    typeof input.externalLinkMode === 'string' &&
+    VALID_EXTERNAL_LINK_MODES.has(input.externalLinkMode)
+      ? input.externalLinkMode
+      : existing?.externalLinkMode ?? 'default-browser'
+
+  const record: WebAppRecord = {
+    id: existing?.id ?? randomUUID(),
+    name: normalizedName,
+    url: normalizedUrl,
+    allowedHosts: normalizeAllowedHosts(input.allowedHosts, existing?.allowedHosts ?? []),
+    category: typeof input.category === 'string' ? input.category.trim() : existing?.category ?? '',
+    icon,
+    iconMode,
+    monochromeIcon,
+    window: windowConfig,
+    isolateSession:
+      typeof input.isolateSession === 'boolean'
+        ? input.isolateSession
+        : existing?.isolateSession ?? false,
+    osShortcut:
+      typeof input.osShortcut === 'boolean' ? input.osShortcut : existing?.osShortcut ?? false,
+    externalLinkMode,
+    createdAt: existing?.createdAt ?? new Date().toISOString(),
+    lastOpenedAt: existing?.lastOpenedAt ?? null
+  }
+
+  if (existingIndex >= 0) {
+    apps[existingIndex] = record
+  } else {
+    apps.push(record)
+  }
+
+  writeApps(apps)
+  syncRunningAppRecord(record)
+  return record
+}
+
 export function registerIpcHandlers(getLauncherWindow: () => BrowserWindow | null): void {
+  setRunningChangedListener((runningIds) => {
+    const launcher = getLauncherWindow()
+    if (!launcher || launcher.isDestroyed() || launcher.webContents.isDestroyed()) return
+    launcher.webContents.send('app:running-changed', runningIds)
+  })
+
   // Launcher channels
   ipcMain.handle('app:get-version', (event) => {
     requireLauncherSender(event, getLauncherWindow)
@@ -50,6 +224,14 @@ export function registerIpcHandlers(getLauncherWindow: () => BrowserWindow | nul
     requireLauncherSender(event, getLauncherWindow)
     return readApps()
   })
+  ipcMain.handle('apps:list', (event) => {
+    requireLauncherSender(event, getLauncherWindow)
+    return readApps()
+  })
+  ipcMain.handle('apps:upsert', (event, input: unknown) => {
+    requireLauncherSender(event, getLauncherWindow)
+    return upsertAppRecord(input)
+  })
   ipcMain.handle('app:list-running', (event) => {
     requireLauncherSender(event, getLauncherWindow)
     return listRunningAppIds()
@@ -60,6 +242,23 @@ export function registerIpcHandlers(getLauncherWindow: () => BrowserWindow | nul
       return false
     }
     return launchApp(appId)
+  })
+  ipcMain.handle('launcher:win-minimize', (event) => {
+    const launcher = requireLauncherSender(event, getLauncherWindow)
+    launcher.minimize()
+  })
+  ipcMain.handle('launcher:win-toggle-maximize', (event) => {
+    const launcher = requireLauncherSender(event, getLauncherWindow)
+    if (launcher.isMaximized()) {
+      launcher.unmaximize()
+    } else {
+      launcher.maximize()
+    }
+    return launcher.isMaximized()
+  })
+  ipcMain.handle('launcher:win-close', (event) => {
+    const launcher = requireLauncherSender(event, getLauncherWindow)
+    launcher.close()
   })
 
   // Topbar-only channels (verified against managed topbarView.webContents)

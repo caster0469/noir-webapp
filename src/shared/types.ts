@@ -2,6 +2,8 @@ export type ExternalLinkMode = 'default-browser' | 'external' | 'in-app' | 'ask'
 
 export type AppTheme = 'noir-dark' | 'noir-light'
 
+export type AppIconMode = 'favicon' | 'initial'
+
 export interface WebAppWindowConfig {
   width: number
   height: number
@@ -18,12 +20,29 @@ export interface WebAppRecord {
   allowedHosts: string[]
   category: string
   icon: string | null
+  iconMode?: AppIconMode
+  monochromeIcon?: boolean
   window: WebAppWindowConfig
   isolateSession: boolean
   osShortcut: boolean
   externalLinkMode: ExternalLinkMode
   createdAt: string
   lastOpenedAt: string | null
+}
+
+export interface UpsertWebAppInput {
+  id?: string
+  name: string
+  url: string
+  allowedHosts?: string[]
+  category?: string
+  icon?: string | null
+  iconMode?: AppIconMode
+  monochromeIcon?: boolean
+  window?: Partial<WebAppWindowConfig>
+  isolateSession?: boolean
+  osShortcut?: boolean
+  externalLinkMode?: ExternalLinkMode
 }
 
 export interface AppSettings {
@@ -41,6 +60,14 @@ export interface NoirApi {
   getAppVersion: () => Promise<string>
   getSettings: () => Promise<AppSettings>
   getApps: () => Promise<WebAppRecord[]>
+  listApps: () => Promise<WebAppRecord[]>
+  upsertApp: (input: UpsertWebAppInput) => Promise<WebAppRecord>
+  listRunningApps: () => Promise<string[]>
+  launchApp: (appId: string) => Promise<boolean>
+  minimizeWindow: () => Promise<void>
+  toggleMaximizeWindow: () => Promise<boolean>
+  closeWindow: () => Promise<void>
+  onRunningChanged: (listener: (runningIds: string[]) => void) => () => void
 }
 
 export interface TopbarState {
