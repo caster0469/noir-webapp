@@ -1,7 +1,13 @@
 import { join } from 'node:path'
 import { BrowserWindow, app, components } from 'electron'
 import { registerIpcHandlers } from './ipc'
-import { initStore, readApps, readSettings } from './store'
+import {
+  getThemeBackgroundColor,
+  initStore,
+  readApps,
+  readSettings,
+  readSettingsBeforeReady
+} from './store'
 import { launchApp, listRunningAppIds } from './windowManager'
 
 let launcherWindow: BrowserWindow | null = null
@@ -26,7 +32,11 @@ function ensureLauncherWindow(): BrowserWindow {
   }
 
   const current = readSettings()
-  launcherWindow = createLauncherWindow(current.defaultWindowWidth, current.defaultWindowHeight)
+  launcherWindow = createLauncherWindow(
+    current.defaultWindowWidth,
+    current.defaultWindowHeight,
+    getThemeBackgroundColor(current.theme)
+  )
   return launcherWindow
 }
 
@@ -35,6 +45,11 @@ const hasSingleInstanceLock = app.requestSingleInstanceLock()
 if (!hasSingleInstanceLock) {
   app.quit()
 } else {
+  const preReadySettings = readSettingsBeforeReady()
+  if (preReadySettings?.hardwareAcceleration === false) {
+    app.disableHardwareAcceleration()
+  }
+
   app.on('second-instance', (_event, argv) => {
     const requestedAppId = extractAppIdFromArgv(argv)
     if (requestedAppId && readApps().some((item) => item.id === requestedAppId)) {
@@ -66,7 +81,8 @@ if (!hasSingleInstanceLock) {
     } else {
       launcherWindow = createLauncherWindow(
         settings.defaultWindowWidth,
-        settings.defaultWindowHeight
+        settings.defaultWindowHeight,
+        getThemeBackgroundColor(settings.theme)
       )
     }
 
@@ -84,12 +100,16 @@ if (!hasSingleInstanceLock) {
   })
 }
 
-function createLauncherWindow(width: number, height: number): BrowserWindow {
+function createLauncherWindow(
+  width: number,
+  height: number,
+  backgroundColor: string
+): BrowserWindow {
   const window = new BrowserWindow({
     width,
     height,
     frame: false,
-    backgroundColor: '#0D0D0D',
+    backgroundColor,
     show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),

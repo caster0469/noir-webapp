@@ -1,11 +1,20 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
-import type { DeleteAppOptions, NoirApi, UpsertWebAppInput } from '../shared/types'
+import type {
+  AppSettings,
+  DeleteAppOptions,
+  NoirApi,
+  UpdateSettingsInput,
+  UpsertWebAppInput
+} from '../shared/types'
 
 const noirApi: NoirApi = {
   platform: process.platform,
   getAppVersion: () => ipcRenderer.invoke('app:get-version'),
-  getSettings: () => ipcRenderer.invoke('store:get-settings'),
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  updateSettings: (patch: UpdateSettingsInput) => ipcRenderer.invoke('settings:update', patch),
+  exportConfig: () => ipcRenderer.invoke('config:export'),
+  importConfig: () => ipcRenderer.invoke('config:import'),
   getApps: () => ipcRenderer.invoke('store:get-apps'),
   listApps: () => ipcRenderer.invoke('apps:list'),
   upsertApp: (input: UpsertWebAppInput) => ipcRenderer.invoke('apps:upsert', input),
@@ -23,6 +32,15 @@ const noirApi: NoirApi = {
     ipcRenderer.on('app:running-changed', handler)
     return () => {
       ipcRenderer.removeListener('app:running-changed', handler)
+    }
+  },
+  onSettingsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, settings: AppSettings): void => {
+      listener(settings)
+    }
+    ipcRenderer.on('settings:changed', handler)
+    return () => {
+      ipcRenderer.removeListener('settings:changed', handler)
     }
   }
 }

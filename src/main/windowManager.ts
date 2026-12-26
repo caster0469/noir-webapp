@@ -2,13 +2,14 @@ import { join } from 'node:path'
 import { BaseWindow, WebContentsView, clipboard, shell } from 'electron'
 import type { Event, Input, WebContents } from 'electron'
 import type {
+  AppSettings,
   ExternalLinkMode,
   TopbarMeta,
   TopbarState,
   WebAppRecord,
   WebAppWindowConfig
 } from '../shared/types'
-import { readApps, readSettings, writeApps } from './store'
+import { getThemeBackgroundColor, readApps, readSettings, writeApps } from './store'
 
 const DEFAULT_MIN_WIDTH = 320
 const DEFAULT_MIN_HEIGHT = 240
@@ -307,6 +308,8 @@ export function launchApp(appId: string): boolean {
     settings.defaultWindowHeight
   )
 
+  const backgroundColor = getThemeBackgroundColor(settings.theme)
+
   const baseWindow = new BaseWindow({
     width: initialState.width,
     height: initialState.height,
@@ -316,7 +319,7 @@ export function launchApp(appId: string): boolean {
     minWidth: DEFAULT_MIN_WIDTH,
     minHeight: DEFAULT_MIN_HEIGHT,
     frame: false,
-    backgroundColor: '#0D0D0D',
+    backgroundColor,
     alwaysOnTop: Boolean(initialState.alwaysOnTop),
     show: false
   })
@@ -329,7 +332,7 @@ export function launchApp(appId: string): boolean {
       sandbox: true
     }
   })
-  topbarView.setBackgroundColor('#0D0D0D')
+  topbarView.setBackgroundColor(backgroundColor)
 
   const contentView = new WebContentsView({
     webPreferences: {
@@ -341,7 +344,7 @@ export function launchApp(appId: string): boolean {
       backgroundThrottling: true
     }
   })
-  contentView.setBackgroundColor('#0D0D0D')
+  contentView.setBackgroundColor(backgroundColor)
 
   baseWindow.contentView.addChildView(contentView)
   baseWindow.contentView.addChildView(topbarView)
@@ -479,10 +482,27 @@ export function getManagedAppByTopbarSender(sender: WebContents): ManagedAppWind
   return entry
 }
 
+export function broadcastSettingsChanged(settings: AppSettings): void {
+  const backgroundColor = getThemeBackgroundColor(settings.theme)
+  for (const entry of managedWindows.values()) {
+    if (!entry.window.isDestroyed()) {
+      entry.window.setBackgroundColor(backgroundColor)
+    }
+    if (!entry.topbarView.webContents.isDestroyed()) {
+      entry.topbarView.setBackgroundColor(backgroundColor)
+      entry.topbarView.webContents.send('settings:changed', settings)
+    }
+    if (!entry.contentView.webContents.isDestroyed()) {
+      entry.contentView.setBackgroundColor(backgroundColor)
+    }
+  }
+}
+
 export function getTopbarMeta(entry: ManagedAppWindow): TopbarMeta {
   return {
     id: entry.app.id,
     name: entry.app.name,
+    theme: readSettings().theme,
     ...getTopbarState(entry)
   }
 }

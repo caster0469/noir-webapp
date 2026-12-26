@@ -55,6 +55,29 @@ export interface AppSettings {
   language: 'ja'
 }
 
+export type UpdateSettingsInput = Partial<
+  Pick<
+    AppSettings,
+    | 'theme'
+    | 'defaultWindowWidth'
+    | 'defaultWindowHeight'
+    | 'monochromeIcons'
+    | 'hardwareAcceleration'
+  >
+>
+
+export interface ConfigExportResult {
+  canceled: boolean
+  filePath?: string
+}
+
+export interface ConfigImportResult {
+  canceled: boolean
+  apps?: WebAppRecord[]
+  settings?: AppSettings
+  error?: string
+}
+
 export interface DeleteAppOptions {
   clearSessionData: boolean
 }
@@ -63,6 +86,9 @@ export interface NoirApi {
   readonly platform: string
   getAppVersion: () => Promise<string>
   getSettings: () => Promise<AppSettings>
+  updateSettings: (patch: UpdateSettingsInput) => Promise<AppSettings>
+  exportConfig: () => Promise<ConfigExportResult>
+  importConfig: () => Promise<ConfigImportResult>
   getApps: () => Promise<WebAppRecord[]>
   listApps: () => Promise<WebAppRecord[]>
   upsertApp: (input: UpsertWebAppInput) => Promise<WebAppRecord>
@@ -73,6 +99,7 @@ export interface NoirApi {
   toggleMaximizeWindow: () => Promise<boolean>
   closeWindow: () => Promise<void>
   onRunningChanged: (listener: (runningIds: string[]) => void) => () => void
+  onSettingsChanged: (listener: (settings: AppSettings) => void) => () => void
 }
 
 export interface TopbarState {
@@ -85,6 +112,7 @@ export interface TopbarState {
 export interface TopbarMeta extends TopbarState {
   id: string
   name: string
+  theme: AppTheme
 }
 
 export interface TopbarApi {
@@ -101,4 +129,5 @@ export interface TopbarApi {
   close: () => Promise<void>
   onUrlCopied: (listener: () => void) => () => void
   onStateChange: (listener: (state: TopbarState) => void) => () => void
+  onSettingsChanged: (listener: (settings: AppSettings) => void) => () => void
 }

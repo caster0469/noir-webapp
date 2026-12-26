@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
-import type { TopbarApi, TopbarState } from '../shared/types'
+import type { AppSettings, TopbarApi, TopbarState } from '../shared/types'
 
 const topbarApi: TopbarApi = {
   platform: process.platform,
@@ -30,6 +30,15 @@ const topbarApi: TopbarApi = {
     ipcRenderer.on('topbar:state-change', handler)
     return () => {
       ipcRenderer.removeListener('topbar:state-change', handler)
+    }
+  },
+  onSettingsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, settings: AppSettings): void => {
+      listener(settings)
+    }
+    ipcRenderer.on('settings:changed', handler)
+    return () => {
+      ipcRenderer.removeListener('settings:changed', handler)
     }
   }
 }

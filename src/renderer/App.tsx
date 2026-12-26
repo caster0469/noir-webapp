@@ -11,11 +11,26 @@ import {
   Trash2,
   X
 } from 'lucide-react'
-import type { WebAppRecord } from '../shared/types'
+import type { AppSettings, AppTheme, UpdateSettingsInput, WebAppRecord } from '../shared/types'
 import { AppModal } from './components/AppModal'
 import { AppTile } from './components/AppTile'
 import type { MenuAnchor } from './components/AppTile'
 import { DeleteModal } from './components/DeleteModal'
+import { SettingsDrawer } from './components/SettingsDrawer'
+
+const FALLBACK_SETTINGS: AppSettings = {
+  theme: 'noir-dark',
+  topbarHeight: 28,
+  defaultWindowWidth: 1120,
+  defaultWindowHeight: 720,
+  monochromeIcons: true,
+  hardwareAcceleration: true,
+  language: 'ja'
+}
+
+function applyTheme(theme: AppTheme): void {
+  document.documentElement.dataset.theme = theme === 'noir-light' ? 'light' : 'dark'
+}
 
 interface TileMenuState {
   app: WebAppRecord
@@ -58,7 +73,8 @@ export function App() {
 
   const [apps, setApps] = useState<WebAppRecord[]>([])
   const [runningIds, setRunningIds] = useState<string[]>([])
-  const [defaultMonochrome, setDefaultMonochrome] = useState(true)
+  const [settings, setSettings] = useState<AppSettings>(FALLBACK_SETTINGS)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [isMaximized, setIsMaximized] = useState(false)
@@ -66,6 +82,12 @@ export function App() {
   const [editingApp, setEditingApp] = useState<WebAppRecord | null>(null)
   const [deletingApp, setDeletingApp] = useState<WebAppRecord | null>(null)
   const [menuState, setMenuState] = useState<TileMenuState | null>(null)
+
+  const defaultMonochrome = settings.monochromeIcons
+
+  useEffect(() => {
+    applyTheme(settings.theme)
+  }, [settings.theme])
 
   useEffect(() => {
     let active = true
@@ -75,23 +97,29 @@ export function App() {
       window.noirApi.listRunningApps(),
       window.noirApi.getSettings()
     ])
-      .then(([loadedApps, running, settings]) => {
+      .then(([loadedApps, running, loadedSettings]) => {
         if (!active) return
         setApps(loadedApps)
         setRunningIds(running)
-        setDefaultMonochrome(settings.monochromeIcons)
+        setSettings(loadedSettings)
+        applyTheme(loadedSettings.theme)
       })
       .catch((error: unknown) => {
         console.error('[launcher] Failed to load initial state:', error)
       })
 
-    const unsubscribe = window.noirApi.onRunningChanged((nextRunning) => {
+    const unsubscribeRunning = window.noirApi.onRunningChanged((nextRunning) => {
       setRunningIds(nextRunning)
+    })
+    const unsubscribeSettings = window.noirApi.onSettingsChanged((nextSettings) => {
+      setSettings(nextSettings)
+      applyTheme(nextSettings.theme)
     })
 
     return () => {
       active = false
-      unsubscribe()
+      unsubscribeRunning()
+      unsubscribeSettings()
     }
   }, [])
 
@@ -124,12 +152,14 @@ export function App() {
 
   const openAddModal = useCallback((): void => {
     setMenuState(null)
+    setSettingsOpen(false)
     setEditingApp(null)
     setModalOpen(true)
   }, [])
 
   const openEditModal = useCallback((app: WebAppRecord): void => {
     setMenuState(null)
+    setSettingsOpen(false)
     setEditingApp(app)
     setModalOpen(true)
   }, [])
@@ -141,6 +171,7 @@ export function App() {
 
   const openDeleteModal = useCallback((app: WebAppRecord): void => {
     setMenuState(null)
+    setSettingsOpen(false)
     setModalOpen(false)
     setEditingApp(null)
     setDeletingApp(app)
@@ -149,6 +180,33 @@ export function App() {
   const closeDeleteModal = useCallback((): void => {
     setDeletingApp(null)
   }, [])
+
+  const toggleSettingsDrawer = useCallback((): void => {
+    setMenuState(null)
+    setModalOpen(false)
+    setEditingApp(null)
+    setDeletingApp(null)
+    setSettingsOpen((prev) => !prev)
+  }, [])
+
+  const closeSettingsDrawer = useCallback((): void => {
+    setSettingsOpen(false)
+  }, [])
+
+  const handleUpdateSettings = useCallback(async (patch: UpdateSettingsInput): Promise<void> => {
+    const next = await window.noirApi.updateSettings(patch)
+    setSettings(next)
+    applyTheme(next.theme)
+  }, [])
+
+  const handleImportedConfig = useCallback(
+    (nextApps: WebAppRecord[], nextSettings: AppSettings): void => {
+      setApps(nextApps)
+      setSettings(nextSettings)
+      applyTheme(nextSettings.theme)
+    },
+    []
+  )
 
   const handleDeletedApps = useCallback((nextApps: WebAppRecord[]): void => {
     setApps(nextApps)
@@ -240,6 +298,11 @@ export function App() {
           closeModal()
           return
         }
+        if (settingsOpen) {
+          event.preventDefault()
+          closeSettingsDrawer()
+          return
+        }
         if (searchQuery) {
           event.preventDefault()
           setSearchQuery('')
@@ -253,7 +316,7 @@ export function App() {
         return
       }
 
-      if (modalOpen || deletingApp) return
+      if (modalOpen || deletingApp || settingsOpen) return
 
       const inEditable = isEditableElement(event.target)
       const inSearch = event.target === searchInputRef.current
@@ -314,6 +377,7 @@ export function App() {
   }, [
     closeDeleteModal,
     closeModal,
+    closeSettingsDrawer,
     deletingApp,
     filteredApps,
     handleLaunch,
@@ -322,6 +386,7 @@ export function App() {
     openAddModal,
     searchQuery,
     selectedIndex,
+    settingsOpen,
     totalTiles
   ])
 
@@ -345,10 +410,11 @@ export function App() {
 
           <button
             type="button"
-            className="launcher-topbar-btn"
-            aria-label="設定（PR 5 で実装予定）"
-            title="設定（準備中）"
-            disabled
+            className={settingsOpen ? 'launcher-topbar-btn is-active' : 'launcher-topbar-btn'}
+            aria-label="設定"
+            aria-expanded={settingsOpen}
+            title="設定"
+            onClick={toggleSettingsDrawer}
           >
             <Settings size={13} strokeWidth={1.75} />
           </button>
@@ -518,6 +584,14 @@ export function App() {
         app={deletingApp}
         onCancel={closeDeleteModal}
         onDeleted={handleDeletedApps}
+      />
+
+      <SettingsDrawer
+        open={settingsOpen}
+        settings={settings}
+        onClose={closeSettingsDrawer}
+        onUpdateSettings={handleUpdateSettings}
+        onImported={handleImportedConfig}
       />
     </div>
   )
