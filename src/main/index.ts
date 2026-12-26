@@ -1,25 +1,52 @@
 import { join } from 'node:path'
 import { BrowserWindow, app, components } from 'electron'
 import { registerIpcHandlers } from './ipc'
-import { initStore, readSettings } from './store'
+import { initStore, readApps, readSettings } from './store'
+import { launchApp, listRunningAppIds } from './windowManager'
 
 let launcherWindow: BrowserWindow | null = null
+
+function extractAppIdFromArgv(argv: string[]): string | null {
+  for (const arg of argv) {
+    if (!arg.startsWith('--app-id=')) continue
+    const value = arg.slice('--app-id='.length).trim()
+    if (value.length > 0) return value
+  }
+  return null
+}
+
+function ensureLauncherWindow(): BrowserWindow {
+  if (launcherWindow && !launcherWindow.isDestroyed()) {
+    if (launcherWindow.isMinimized()) {
+      launcherWindow.restore()
+    }
+    launcherWindow.show()
+    launcherWindow.focus()
+    return launcherWindow
+  }
+
+  const current = readSettings()
+  launcherWindow = createLauncherWindow(current.defaultWindowWidth, current.defaultWindowHeight)
+  return launcherWindow
+}
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock()
 
 if (!hasSingleInstanceLock) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
-    if (!launcherWindow) return
-    if (launcherWindow.isMinimized()) {
-      launcherWindow.restore()
+  app.on('second-instance', (_event, argv) => {
+    const requestedAppId = extractAppIdFromArgv(argv)
+    if (requestedAppId && readApps().some((item) => item.id === requestedAppId)) {
+      launchApp(requestedAppId)
+      return
     }
-    launcherWindow.focus()
+
+    ensureLauncherWindow()
   })
 
   app.whenReady().then(() => {
-    const { settings } = initStore()
+    const { apps, settings } = initStore()
 
     registerIpcHandlers(() => launcherWindow)
 
@@ -33,15 +60,19 @@ if (!hasSingleInstanceLock) {
         console.error('[components] Failed to initialize components:', error)
       })
 
-    launcherWindow = createLauncherWindow(settings.defaultWindowWidth, settings.defaultWindowHeight)
+    const initialAppId = extractAppIdFromArgv(process.argv)
+    if (initialAppId && apps.some((item) => item.id === initialAppId)) {
+      launchApp(initialAppId)
+    } else {
+      launcherWindow = createLauncherWindow(
+        settings.defaultWindowWidth,
+        settings.defaultWindowHeight
+      )
+    }
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
-        const current = readSettings()
-        launcherWindow = createLauncherWindow(
-          current.defaultWindowWidth,
-          current.defaultWindowHeight
-        )
+      if (BrowserWindow.getAllWindows().length === 0 && listRunningAppIds().length === 0) {
+        ensureLauncherWindow()
       }
     })
   })

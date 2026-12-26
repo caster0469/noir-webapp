@@ -24,6 +24,7 @@ interface AppModalProps {
   defaultMonochrome: boolean
   onClose: () => void
   onSaved: (saved: WebAppRecord) => void
+  onRequestDelete?: (app: WebAppRecord) => void
 }
 
 function normalizeUrlInput(raw: string): string | null {
@@ -62,7 +63,8 @@ export function AppModal({
   initialApp,
   defaultMonochrome,
   onClose,
-  onSaved
+  onSaved,
+  onRequestDelete
 }: AppModalProps) {
   const urlInputRef = useRef<HTMLInputElement | null>(null)
   const backdropMouseDownRef = useRef(false)
@@ -398,7 +400,7 @@ export function AppModal({
           >
             <div className="toggle-meta">
               <span className="toggle-title">OS ランチャーに登録</span>
-              <span className="toggle-desc">設定を apps.json に保存します（自動生成は今後対応）</span>
+              <span className="toggle-desc">OS のアプリ一覧にショートカットを自動作成します</span>
             </div>
             <button
               type="button"
@@ -415,6 +417,16 @@ export function AppModal({
         </div>
 
         <div className="modal-footer">
+          {initialApp && onRequestDelete && (
+            <button
+              type="button"
+              className="btn btn--delete-link"
+              onClick={() => onRequestDelete(initialApp)}
+              disabled={submitting}
+            >
+              アプリを削除
+            </button>
+          )}
           <button type="button" className="btn btn--secondary" onClick={onClose}>
             キャンセル
           </button>
