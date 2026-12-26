@@ -55,6 +55,10 @@ export interface AppSettings {
   language: 'ja'
 }
 
+export interface DeleteAppOptions {
+  clearSessionData: boolean
+}
+
 export interface NoirApi {
   readonly platform: string
   getAppVersion: () => Promise<string>
@@ -62,6 +66,7 @@ export interface NoirApi {
   getApps: () => Promise<WebAppRecord[]>
   listApps: () => Promise<WebAppRecord[]>
   upsertApp: (input: UpsertWebAppInput) => Promise<WebAppRecord>
+  deleteApp: (id: string, options: DeleteAppOptions) => Promise<WebAppRecord[]>
   listRunningApps: () => Promise<string[]>
   launchApp: (appId: string) => Promise<boolean>
   minimizeWindow: () => Promise<void>

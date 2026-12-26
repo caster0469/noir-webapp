@@ -16,6 +16,7 @@ const SAVE_DEBOUNCE_MS = 300
 
 export interface ManagedAppWindow {
   readonly appId: string
+  readonly topbarWebContentsId: number
   app: WebAppRecord
   readonly window: BaseWindow
   readonly topbarView: WebContentsView
@@ -23,6 +24,8 @@ export interface ManagedAppWindow {
   readonly topbarHeight: number
   windowState: WebAppWindowConfig
   saveTimer: NodeJS.Timeout | null
+  skipPersist: boolean
+  cleanedUp: boolean
 }
 
 const managedWindows = new Map<string, ManagedAppWindow>()
@@ -343,18 +346,21 @@ export function launchApp(appId: string): boolean {
   baseWindow.contentView.addChildView(contentView)
   baseWindow.contentView.addChildView(topbarView)
 
+  const topbarWebContentsId = topbarView.webContents.id
   const entry: ManagedAppWindow = {
     appId: appRecord.id,
+    topbarWebContentsId,
     app: appRecord,
     window: baseWindow,
     topbarView,
     contentView,
     topbarHeight,
     windowState: initialState,
-    saveTimer: null
+    saveTimer: null,
+    skipPersist: false,
+    cleanedUp: false
   }
 
-  const topbarWebContentsId = topbarView.webContents.id
   managedWindows.set(appRecord.id, entry)
   topbarSenderToAppId.set(topbarWebContentsId, appRecord.id)
   notifyRunningChanged()
@@ -433,22 +439,7 @@ export function launchApp(appId: string): boolean {
   })
 
   baseWindow.on('closed', () => {
-    if (entry.saveTimer) {
-      clearTimeout(entry.saveTimer)
-      entry.saveTimer = null
-    }
-    persistWindowState(entry)
-
-    managedWindows.delete(entry.appId)
-    topbarSenderToAppId.delete(topbarWebContentsId)
-    notifyRunningChanged()
-
-    if (!topbarView.webContents.isDestroyed()) {
-      topbarView.webContents.close()
-    }
-    if (!contentView.webContents.isDestroyed()) {
-      contentView.webContents.close()
-    }
+    cleanupManagedEntry(entry)
   })
 
   loadTopbar(topbarView, appRecord.id)
@@ -558,7 +549,60 @@ export function toggleMaximizeApp(entry: ManagedAppWindow): boolean {
   return entry.window.isMaximized()
 }
 
-export function closeApp(entry: ManagedAppWindow): void {
-  if (entry.window.isDestroyed()) return
+function cleanupManagedEntry(entry: ManagedAppWindow): void {
+  if (entry.cleanedUp) return
+  entry.cleanedUp = true
+
+  if (entry.saveTimer) {
+    clearTimeout(entry.saveTimer)
+    entry.saveTimer = null
+  }
+  if (!entry.skipPersist) {
+    persistWindowState(entry)
+  }
+
+  managedWindows.delete(entry.appId)
+  topbarSenderToAppId.delete(entry.topbarWebContentsId)
+  notifyRunningChanged()
+
+  if (!entry.window.isDestroyed()) {
+    try {
+      entry.window.contentView.removeChildView(entry.topbarView)
+    } catch {
+      // View may already be detached.
+    }
+    try {
+      entry.window.contentView.removeChildView(entry.contentView)
+    } catch {
+      // View may already be detached.
+    }
+  }
+
+  if (!entry.topbarView.webContents.isDestroyed()) {
+    entry.topbarView.webContents.close({ waitForBeforeUnload: false })
+  }
+  if (!entry.contentView.webContents.isDestroyed()) {
+    entry.contentView.webContents.close({ waitForBeforeUnload: false })
+  }
+}
+
+export function closeApp(appId: string, options?: { force?: boolean }): boolean {
+  const entry = managedWindows.get(appId)
+  if (!entry) return false
+
+  if (options?.force) {
+    entry.skipPersist = true
+    cleanupManagedEntry(entry)
+    if (!entry.window.isDestroyed()) {
+      entry.window.destroy()
+    }
+    return true
+  }
+
+  if (entry.window.isDestroyed()) {
+    cleanupManagedEntry(entry)
+    return false
+  }
   entry.window.close()
+  return true
 }

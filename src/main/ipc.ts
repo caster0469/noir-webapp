@@ -1,7 +1,16 @@
 import { randomUUID } from 'node:crypto'
-import { app, ipcMain } from 'electron'
+import { rm } from 'node:fs/promises'
+import { basename, join, resolve, sep } from 'node:path'
+import { app, ipcMain, session } from 'electron'
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
-import type { AppIconMode, ExternalLinkMode, UpsertWebAppInput, WebAppRecord } from '../shared/types'
+import type {
+  AppIconMode,
+  DeleteAppOptions,
+  ExternalLinkMode,
+  UpsertWebAppInput,
+  WebAppRecord
+} from '../shared/types'
+import { removeShortcut, syncShortcut } from './shortcutManager'
 import { readApps, readSettings, writeApps } from './store'
 import {
   closeApp,
@@ -109,7 +118,7 @@ function normalizeAllowedHosts(raw: unknown, fallback: string[]): string[] {
   return result
 }
 
-function upsertAppRecord(rawInput: unknown): WebAppRecord {
+function upsertAppRecord(rawInput: unknown): { record: WebAppRecord; previous?: WebAppRecord } {
   if (!rawInput || typeof rawInput !== 'object') {
     throw new Error('不正なアプリデータです')
   }
@@ -201,7 +210,51 @@ function upsertAppRecord(rawInput: unknown): WebAppRecord {
 
   writeApps(apps)
   syncRunningAppRecord(record)
-  return record
+  return { record, previous: existing }
+}
+
+async function deleteAppRecord(id: string, options: DeleteAppOptions): Promise<WebAppRecord[]> {
+  const apps = readApps()
+  const target = apps.find((item) => item.id === id)
+  if (!target) {
+    return apps
+  }
+
+  // 1. Force-close running window and destroy its WebContentsViews first to release session locks.
+  closeApp(target.id, { force: true })
+
+  // 2. Remove OS launcher shortcut and cached favicon files.
+  await removeShortcut(target)
+
+  // 3. Clear isolated partition storage, cache, and directory on disk when requested.
+  if (options.clearSessionData === true && target.isolateSession === true) {
+    const partitionName = `persist:app-${target.id}`
+    try {
+      const targetSession = session.fromPartition(partitionName)
+      await targetSession.clearStorageData()
+      await targetSession.clearCache()
+    } catch (error) {
+      console.error(`[ipc] Failed to clear session data for ${target.id}:`, error)
+    }
+
+    if (basename(target.id) === target.id && target.id !== '.' && target.id !== '..') {
+      const partitionsRoot = resolve(join(app.getPath('userData'), 'Partitions'))
+      const partitionDir = resolve(join(partitionsRoot, `app-${target.id}`))
+      if (partitionDir.startsWith(`${partitionsRoot}${sep}`)) {
+        try {
+          await rm(partitionDir, { recursive: true, force: true })
+        } catch (error) {
+          console.error(`[ipc] Failed to remove partition directory for ${target.id}:`, error)
+        }
+      }
+    }
+  }
+
+  // 4. Re-read apps.json before writing so concurrent edits to other records are preserved.
+  const latestApps = readApps()
+  const nextApps = latestApps.filter((item) => item.id !== target.id)
+  writeApps(nextApps)
+  return nextApps
 }
 
 export function registerIpcHandlers(getLauncherWindow: () => BrowserWindow | null): void {
@@ -230,7 +283,23 @@ export function registerIpcHandlers(getLauncherWindow: () => BrowserWindow | nul
   })
   ipcMain.handle('apps:upsert', (event, input: unknown) => {
     requireLauncherSender(event, getLauncherWindow)
-    return upsertAppRecord(input)
+    const { record, previous } = upsertAppRecord(input)
+    void syncShortcut(record, previous).catch((error: unknown) => {
+      console.error(`[ipc] Failed to sync OS shortcut for ${record.id}:`, error)
+    })
+    return record
+  })
+  ipcMain.handle('apps:delete', async (event, id: unknown, rawOptions: unknown) => {
+    requireLauncherSender(event, getLauncherWindow)
+    if (typeof id !== 'string' || id.trim().length === 0) {
+      throw new Error('削除するアプリIDが不正です')
+    }
+    const clearSessionData = Boolean(
+      rawOptions &&
+        typeof rawOptions === 'object' &&
+        (rawOptions as Partial<DeleteAppOptions>).clearSessionData === true
+    )
+    return deleteAppRecord(id.trim(), { clearSessionData })
   })
   ipcMain.handle('app:list-running', (event) => {
     requireLauncherSender(event, getLauncherWindow)
@@ -300,6 +369,6 @@ export function registerIpcHandlers(getLauncherWindow: () => BrowserWindow | nul
   })
   ipcMain.handle('app:win-close', (event) => {
     const entry = requireTopbarEntry(event)
-    closeApp(entry)
+    closeApp(entry.appId)
   })
 }

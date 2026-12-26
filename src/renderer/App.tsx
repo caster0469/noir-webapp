@@ -1,9 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Copy, ExternalLink, Minus, Pencil, Plus, Search, Settings, Square, X } from 'lucide-react'
+import {
+  Copy,
+  ExternalLink,
+  Minus,
+  Pencil,
+  Plus,
+  Search,
+  Settings,
+  Square,
+  Trash2,
+  X
+} from 'lucide-react'
 import type { WebAppRecord } from '../shared/types'
 import { AppModal } from './components/AppModal'
 import { AppTile } from './components/AppTile'
 import type { MenuAnchor } from './components/AppTile'
+import { DeleteModal } from './components/DeleteModal'
 
 interface TileMenuState {
   app: WebAppRecord
@@ -12,7 +24,7 @@ interface TileMenuState {
 }
 
 const MENU_WIDTH = 132
-const MENU_HEIGHT = 76
+const MENU_HEIGHT = 114
 
 function clampMenuPosition(anchor: MenuAnchor): { x: number; y: number } {
   const maxX = Math.max(8, window.innerWidth - MENU_WIDTH - 8)
@@ -52,6 +64,7 @@ export function App() {
   const [isMaximized, setIsMaximized] = useState(false)
   const [modalOpen, setModalOpen] = useState(false)
   const [editingApp, setEditingApp] = useState<WebAppRecord | null>(null)
+  const [deletingApp, setDeletingApp] = useState<WebAppRecord | null>(null)
   const [menuState, setMenuState] = useState<TileMenuState | null>(null)
 
   useEffect(() => {
@@ -124,6 +137,22 @@ export function App() {
   const closeModal = useCallback((): void => {
     setModalOpen(false)
     setEditingApp(null)
+  }, [])
+
+  const openDeleteModal = useCallback((app: WebAppRecord): void => {
+    setMenuState(null)
+    setModalOpen(false)
+    setEditingApp(null)
+    setDeletingApp(app)
+  }, [])
+
+  const closeDeleteModal = useCallback((): void => {
+    setDeletingApp(null)
+  }, [])
+
+  const handleDeletedApps = useCallback((nextApps: WebAppRecord[]): void => {
+    setApps(nextApps)
+    setDeletingApp(null)
   }, [])
 
   const handleSavedApp = useCallback((saved: WebAppRecord): void => {
@@ -201,6 +230,11 @@ export function App() {
           setMenuState(null)
           return
         }
+        if (deletingApp) {
+          event.preventDefault()
+          closeDeleteModal()
+          return
+        }
         if (modalOpen) {
           event.preventDefault()
           closeModal()
@@ -219,7 +253,7 @@ export function App() {
         return
       }
 
-      if (modalOpen) return
+      if (modalOpen || deletingApp) return
 
       const inEditable = isEditableElement(event.target)
       const inSearch = event.target === searchInputRef.current
@@ -278,7 +312,9 @@ export function App() {
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [
+    closeDeleteModal,
     closeModal,
+    deletingApp,
     filteredApps,
     handleLaunch,
     menuState,
@@ -456,6 +492,16 @@ export function App() {
             <Pencil size={13} strokeWidth={1.75} />
             <span>編集</span>
           </button>
+          <div className="tile-menu-divider" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            className="tile-menu-item"
+            onClick={() => openDeleteModal(menuState.app)}
+          >
+            <Trash2 size={13} strokeWidth={1.75} />
+            <span>削除</span>
+          </button>
         </div>
       )}
 
@@ -465,6 +511,13 @@ export function App() {
         defaultMonochrome={defaultMonochrome}
         onClose={closeModal}
         onSaved={handleSavedApp}
+        onRequestDelete={openDeleteModal}
+      />
+
+      <DeleteModal
+        app={deletingApp}
+        onCancel={closeDeleteModal}
+        onDeleted={handleDeletedApps}
       />
     </div>
   )

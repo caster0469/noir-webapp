@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
-import type { NoirApi, UpsertWebAppInput } from '../shared/types'
+import type { DeleteAppOptions, NoirApi, UpsertWebAppInput } from '../shared/types'
 
 const noirApi: NoirApi = {
   platform: process.platform,
@@ -9,6 +9,8 @@ const noirApi: NoirApi = {
   getApps: () => ipcRenderer.invoke('store:get-apps'),
   listApps: () => ipcRenderer.invoke('apps:list'),
   upsertApp: (input: UpsertWebAppInput) => ipcRenderer.invoke('apps:upsert', input),
+  deleteApp: (id: string, options: DeleteAppOptions) =>
+    ipcRenderer.invoke('apps:delete', id, options),
   listRunningApps: () => ipcRenderer.invoke('app:list-running'),
   launchApp: (appId: string) => ipcRenderer.invoke('app:launch', appId),
   minimizeWindow: () => ipcRenderer.invoke('launcher:win-minimize'),
