@@ -28,6 +28,18 @@ export interface ManagedAppWindow {
 const managedWindows = new Map<string, ManagedAppWindow>()
 const topbarSenderToAppId = new Map<number, string>()
 
+type RunningChangedListener = (runningIds: string[]) => void
+let runningChangedListener: RunningChangedListener | null = null
+
+export function setRunningChangedListener(listener: RunningChangedListener | null): void {
+  runningChangedListener = listener
+}
+
+function notifyRunningChanged(): void {
+  if (!runningChangedListener) return
+  runningChangedListener(listRunningAppIds())
+}
+
 function isHttpOrHttps(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl)
@@ -345,6 +357,7 @@ export function launchApp(appId: string): boolean {
   const topbarWebContentsId = topbarView.webContents.id
   managedWindows.set(appRecord.id, entry)
   topbarSenderToAppId.set(topbarWebContentsId, appRecord.id)
+  notifyRunningChanged()
 
   syncViewBounds(entry)
 
@@ -428,6 +441,7 @@ export function launchApp(appId: string): boolean {
 
     managedWindows.delete(entry.appId)
     topbarSenderToAppId.delete(topbarWebContentsId)
+    notifyRunningChanged()
 
     if (!topbarView.webContents.isDestroyed()) {
       topbarView.webContents.close()
@@ -457,6 +471,12 @@ export function launchApp(appId: string): boolean {
 
 export function listRunningAppIds(): string[] {
   return Array.from(managedWindows.keys())
+}
+
+export function syncRunningAppRecord(updated: WebAppRecord): void {
+  const entry = managedWindows.get(updated.id)
+  if (!entry || entry.window.isDestroyed()) return
+  entry.app = updated
 }
 
 export function getManagedAppByTopbarSender(sender: WebContents): ManagedAppWindow | undefined {
