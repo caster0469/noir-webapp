@@ -23,6 +23,8 @@ mac:
     - dmg
   identity: null
 linux:
+  maintainer: "caster0469 <caster0469@users.noreply.github.com>"
+  syncDesktopName: true
   category: Network
   target:
     - deb
