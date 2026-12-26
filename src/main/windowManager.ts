@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { BaseWindow, WebContentsView, clipboard, shell } from 'electron'
+import { BaseWindow, WebContentsView, app, clipboard, shell } from 'electron'
 import type { Event, Input, WebContents } from 'electron'
 import type {
   AppSettings,
@@ -14,6 +14,15 @@ import { getThemeBackgroundColor, readApps, readSettings, writeApps } from './st
 const DEFAULT_MIN_WIDTH = 320
 const DEFAULT_MIN_HEIGHT = 240
 const SAVE_DEBOUNCE_MS = 300
+const AUTH_HOSTS = [
+  'accounts.google.com',
+  'accounts.youtube.com',
+  'gds.google.com',
+  'consent.google.com',
+  'myaccount.google.com',
+  'ogs.google.com'
+] as const
+const REMOVED_UA_TOKENS = ['Electron', 'noir-webapp', 'NoirWebApp']
 
 export interface ManagedAppWindow {
   readonly appId: string
@@ -75,6 +84,25 @@ function matchesHostPattern(hostname: string, pattern: string): boolean {
   return hostname === pattern
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function buildCleanUserAgent(rawUserAgent: string): string {
+  const tokenNames = new Set(REMOVED_UA_TOKENS)
+  const appName = app.getName().trim()
+  if (appName) {
+    tokenNames.add(appName)
+  }
+
+  let cleaned = rawUserAgent
+  for (const name of tokenNames) {
+    cleaned = cleaned.replace(new RegExp(`\\s*${escapeRegExp(name)}/\\S+`, 'gi'), '')
+  }
+
+  return cleaned.replace(/\s{2,}/g, ' ').trim()
+}
+
 function isAllowedNavigationUrl(targetUrl: string, appRecord: WebAppRecord): boolean {
   let target: URL
   try {
@@ -88,6 +116,10 @@ function isAllowedNavigationUrl(targetUrl: string, appRecord: WebAppRecord): boo
   }
 
   const targetHost = target.hostname.toLowerCase()
+  if (AUTH_HOSTS.some((host) => matchesHostPattern(targetHost, host))) {
+    return true
+  }
+
   let appHost = ''
   try {
     appHost = new URL(appRecord.url).hostname.toLowerCase()
@@ -344,6 +376,13 @@ export function launchApp(appId: string): boolean {
       backgroundThrottling: true
     }
   })
+  const contentSession = contentView.webContents.session
+  const rawUserAgent = contentView.webContents.getUserAgent() || contentSession.getUserAgent()
+  const cleanUa = buildCleanUserAgent(rawUserAgent)
+  if (cleanUa) {
+    contentSession.setUserAgent(cleanUa)
+    contentView.webContents.setUserAgent(cleanUa)
+  }
   contentView.setBackgroundColor(backgroundColor)
 
   baseWindow.contentView.addChildView(contentView)
@@ -376,7 +415,7 @@ export function launchApp(appId: string): boolean {
   })
   topbarView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 
-  // Restrict contentView navigation to the app host and allowedHosts.
+  // Restrict contentView navigation to the app host, allowedHosts, and auth hosts.
   contentView.webContents.on('will-navigate', (details) => {
     if (isAllowedNavigationUrl(details.url, entry.app)) return
     details.preventDefault()
@@ -384,13 +423,26 @@ export function launchApp(appId: string): boolean {
   })
   contentView.webContents.setWindowOpenHandler(({ url }) => {
     if (isAllowedNavigationUrl(url, entry.app)) {
-      if (!contentView.webContents.isDestroyed()) {
-        void contentView.webContents.loadURL(url)
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          autoHideMenuBar: true,
+          webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+            session: contentSession
+          }
+        }
       }
-      return { action: 'deny' }
     }
     handleNavigationBlock(url, entry.app)
     return { action: 'deny' }
+  })
+  contentView.webContents.on('did-create-window', (childWindow) => {
+    if (cleanUa && !childWindow.webContents.isDestroyed()) {
+      childWindow.webContents.setUserAgent(cleanUa)
+    }
   })
 
   // Keep navigation button enabled states in sync with contentView history.
