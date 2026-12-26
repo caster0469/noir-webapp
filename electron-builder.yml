@@ -1,0 +1,22 @@
+appId: com.caster0469.noir-webapp
+productName: NoirWebApp
+asar: true
+electronLanguages:
+  - ja
+  - en-US
+directories:
+  output: dist
+files:
+  - out/**/*
+  - package.json
+linux:
+  category: Network
+  target:
+    - AppImage
+    - deb
+win:
+  target:
+    - nsis
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
