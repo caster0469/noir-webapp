@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "description": "URLバー非表示の28pxモノクロバー付きデスクトップWebアプリラッパー",
+  "author": "caster0469 <caster0469@users.noreply.github.com>",
+  "desktopName": "noir-webapp.desktop",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
