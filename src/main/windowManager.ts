@@ -1,6 +1,6 @@
 import { join } from 'node:path'
-import { BaseWindow, WebContentsView, app, clipboard, shell } from 'electron'
-import type { Event, Input, WebContents } from 'electron'
+import { BaseWindow, WebContentsView, clipboard, shell } from 'electron'
+import type { Event, Input, Session, WebContents } from 'electron'
 import type {
   AppSettings,
   ExternalLinkMode,
@@ -22,7 +22,10 @@ const AUTH_HOSTS = [
   'myaccount.google.com',
   'ogs.google.com'
 ] as const
-const REMOVED_UA_TOKENS = ['Electron', 'noir-webapp', 'NoirWebApp']
+const GOOGLE_ACCOUNTS_URL_FILTER = {
+  urls: ['https://accounts.google.com/*']
+}
+const patchedAuthSessions = new WeakSet<Session>()
 
 export interface ManagedAppWindow {
   readonly appId: string
@@ -84,23 +87,34 @@ function matchesHostPattern(hostname: string, pattern: string): boolean {
   return hostname === pattern
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+function getFirefoxUserAgent(): string {
+  switch (process.platform) {
+    case 'win32':
+      return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0'
+    case 'darwin':
+      return 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:136.0) Gecko/20100101 Firefox/136.0'
+    default:
+      return 'Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0'
+  }
 }
 
-function buildCleanUserAgent(rawUserAgent: string): string {
-  const tokenNames = new Set(REMOVED_UA_TOKENS)
-  const appName = app.getName().trim()
-  if (appName) {
-    tokenNames.add(appName)
-  }
+function configureGoogleAuthHeaders(targetSession: Session): void {
+  if (patchedAuthSessions.has(targetSession)) return
+  patchedAuthSessions.add(targetSession)
 
-  let cleaned = rawUserAgent
-  for (const name of tokenNames) {
-    cleaned = cleaned.replace(new RegExp(`\\s*${escapeRegExp(name)}/\\S+`, 'gi'), '')
-  }
-
-  return cleaned.replace(/\s{2,}/g, ' ').trim()
+  const firefoxUserAgent = getFirefoxUserAgent()
+  targetSession.webRequest.onBeforeSendHeaders(GOOGLE_ACCOUNTS_URL_FILTER, (details, callback) => {
+    const requestHeaders: Record<string, string> = {}
+    for (const [key, value] of Object.entries(details.requestHeaders)) {
+      const lowerKey = key.toLowerCase()
+      if (lowerKey.startsWith('sec-ch-ua') || lowerKey === 'user-agent') {
+        continue
+      }
+      requestHeaders[key] = value
+    }
+    requestHeaders['User-Agent'] = firefoxUserAgent
+    callback({ requestHeaders })
+  })
 }
 
 function isAllowedNavigationUrl(targetUrl: string, appRecord: WebAppRecord): boolean {
@@ -377,12 +391,7 @@ export function launchApp(appId: string): boolean {
     }
   })
   const contentSession = contentView.webContents.session
-  const rawUserAgent = contentView.webContents.getUserAgent() || contentSession.getUserAgent()
-  const cleanUa = buildCleanUserAgent(rawUserAgent)
-  if (cleanUa) {
-    contentSession.setUserAgent(cleanUa)
-    contentView.webContents.setUserAgent(cleanUa)
-  }
+  configureGoogleAuthHeaders(contentSession)
   contentView.setBackgroundColor(backgroundColor)
 
   baseWindow.contentView.addChildView(contentView)
@@ -438,11 +447,6 @@ export function launchApp(appId: string): boolean {
     }
     handleNavigationBlock(url, entry.app)
     return { action: 'deny' }
-  })
-  contentView.webContents.on('did-create-window', (childWindow) => {
-    if (cleanUa && !childWindow.webContents.isDestroyed()) {
-      childWindow.webContents.setUserAgent(cleanUa)
-    }
   })
 
   // Keep navigation button enabled states in sync with contentView history.

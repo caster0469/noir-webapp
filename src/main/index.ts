@@ -45,6 +45,8 @@ const hasSingleInstanceLock = app.requestSingleInstanceLock()
 if (!hasSingleInstanceLock) {
   app.quit()
 } else {
+  app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled')
+
   const preReadySettings = readSettingsBeforeReady()
   if (preReadySettings?.hardwareAcceleration === false) {
     app.disableHardwareAcceleration()
